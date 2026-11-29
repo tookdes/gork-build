@@ -243,6 +243,7 @@ class UpstreamLock:
     commit: str
     source_rev: str
     version: str
+    gork_version: str
     patchset_revision: int
     patch_tip: str
     # Full product tree after patches + overlays (+ optional skipped branding).
@@ -258,6 +259,7 @@ class UpstreamLock:
             commit=str(data["commit"]),
             source_rev=str(data.get("source_rev") or ""),
             version=str(data["version"]),
+            gork_version=str(data.get("gork_version") or data["version"]),
             patchset_revision=int(data.get("patchset_revision", 1)),
             patch_tip=str(data.get("patch_tip") or ""),
             product_tip=str(data.get("product_tip") or ""),
@@ -273,6 +275,7 @@ class UpstreamLock:
             f'commit = "{self.commit}"',
             f'source_rev = "{self.source_rev}"',
             f'version = "{self.version}"',
+            f'gork_version = "{self.gork_version}"',
             "",
             f"patchset_revision = {self.patchset_revision}",
             f'patch_tip = "{self.patch_tip}"',

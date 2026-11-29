@@ -51,9 +51,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
+          VER=$(sed -n 's/^gork_version = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
           if [[ -z "$VER" ]]; then
-            echo "could not read product version from lock" >&2
+            echo "could not read Gork release version from lock" >&2
             exit 1
           fi
           MAIN_SHA=$(git rev-parse HEAD)
@@ -228,6 +228,7 @@ jobs:
       - name: Build gork (release)
         shell: bash
         env:
+          GROK_VERSION: ${{ needs.plan.outputs.version }}
           # MSVC: this binary's symbol count exceeds PDB limits
           # (LNK4319/LNK1318 on both win32 targets). Release artifacts ship
           # without debug info anyway — disable PDB generation outright.
@@ -355,11 +356,12 @@ jobs:
         run: |
           set -euo pipefail
           UPSTREAM=$(sed -n 's/^commit = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
+          UPSTREAM_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
           SOURCE_REV=$(sed -n 's/^source_rev = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
           cat > notes.md <<EOF
-          Community privacy build of Grok Build **${VERSION}** (\`${TAG}\`).
+          Community privacy build of Gork Build **${VERSION}** (\`${TAG}\`).
 
-          Based on upstream [\`xai-org/grok-build\`](https://github.com/xai-org/grok-build) commit \`${UPSTREAM}\` (SOURCE_REV \`${SOURCE_REV}\`) with the Gork privacy patch queue applied at build time:
+          Based on upstream [`xai-org/grok-build`](https://github.com/xai-org/grok-build) version `${UPSTREAM_VERSION}`, commit `${UPSTREAM}` (SOURCE_REV `${SOURCE_REV}`), with the Gork privacy patch queue applied at build time:
 
           - Product analytics (Mixpanel / events): **hard-off**
           - Client research / trace / session uploads: **hard-off** (remote flags cannot re-enable)

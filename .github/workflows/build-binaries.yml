@@ -186,6 +186,14 @@ jobs:
           workspaces: .work/src
           cache-targets: "true"
 
+      - name: Export Gork version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(sed -n 's/^gork_version = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)"
+          test -n "$VER"
+          echo "GROK_VERSION=$VER" >> "$GITHUB_ENV"
+
       - name: Prepare bundled ripgrep (armv7 musl)
         if: matrix.armv7 == true
         shell: bash
@@ -244,7 +252,8 @@ jobs:
             chmod +x "dist/${{ matrix.platform }}/gork"
           fi
           printf '%s\n' "upstream=$(sed -n 's/^commit = \"\(.*\)\"/\1/p' maint/upstream.lock.toml | head -1)" \
-            "version=$(sed -n 's/^version = \"\(.*\)\"/\1/p' maint/upstream.lock.toml | head -1)" \
+            "upstream_version=$(sed -n 's/^version = \"\(.*\)\"/\1/p' maint/upstream.lock.toml | head -1)" \
+            "gork_version=$(sed -n 's/^gork_version = \"\(.*\)\"/\1/p' maint/upstream.lock.toml | head -1)" \
             > "dist/${{ matrix.platform }}/BUILD-INFO.txt"
 
       - name: Upload binary artifact
