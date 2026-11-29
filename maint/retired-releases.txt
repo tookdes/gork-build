@@ -1,0 +1,3 @@
+# Release tags that were published and then withdrawn.
+# The release planner treats these numbers as consumed and will not reuse them.
+v1.0.45-gork.3  # withdrawn: linux-x64 required GLIBC_2.43

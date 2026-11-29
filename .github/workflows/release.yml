@@ -1,8 +1,8 @@
 # Community release builder for Gork Build.
 #
 # Gork Build release matrix: Windows x64/arm64, Linux x64/arm64/armv7,
-# and macOS x64/arm64 (seven primary artifacts). armv7 is built as a static
-# musl binary for old-kernel portability. Upstream has no
+# and macOS x64/arm64 (seven primary artifacts). All Linux artifacts are
+# static musl binaries; armv7 additionally preserves old-kernel portability. Upstream has no
 # GitHub releases of its own; this repo's Releases page is the community
 # distribution channel (vendor auto-update is hard-off).
 #
@@ -59,17 +59,24 @@ jobs:
           MAIN_SHA=$(git rev-parse HEAD)
           LOCK=$(sed -n 's/^commit = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
           # Increment v<upstream>-gork.N so a patch-only fix can ship.
-          EXISTING=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+          RELEASED=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
             --json tagName --jq '.[].tagName' | grep -E "^v${VER}-gork\\.[0-9]+$" || true)
+          RETIRED=""
+          if [[ -f maint/retired-releases.txt ]]; then
+            RETIRED=$(sed -E 's/[[:space:]]+#.*$//' maint/retired-releases.txt \
+              | grep -E "^v${VER}-gork\\.[0-9]+$" || true)
+          fi
+          KNOWN=$(printf '%s\n%s\n' "$RELEASED" "$RETIRED" \
+            | grep -E "^v${VER}-gork\\.[0-9]+$" | sort -u || true)
           N=1
-          if [[ -n "$EXISTING" ]]; then
-            MAX=$(echo "$EXISTING" | sed -n "s/^v${VER}-gork\\.//p" | sort -n | tail -1)
+          if [[ -n "$KNOWN" ]]; then
+            MAX=$(echo "$KNOWN" | sed -n "s/^v${VER}-gork\\.//p" | sort -n | tail -1)
             N=$((MAX + 1))
           fi
           TAG="v${VER}-gork.${N}"
           # Do not republish the same control-repo commit (daily cron).
           ALREADY=""
-          if [[ -n "$EXISTING" ]]; then
+          if [[ -n "$RELEASED" ]]; then
             while IFS= read -r prev; do
               [[ -z "$prev" ]] && continue
               TARGET=$(gh release view "$prev" --repo "$GITHUB_REPOSITORY" \
@@ -78,7 +85,7 @@ jobs:
                 ALREADY="$prev"
                 break
               fi
-            done <<< "$EXISTING"
+            done <<< "$RELEASED"
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -103,12 +110,17 @@ jobs:
         include:
           - platform: linux-x64
             runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            musl: true
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
           - platform: linux-armv7
             runner: ubuntu-latest
             target: armv7-unknown-linux-musleabihf
-            zig: true
+            musl: true
+            armv7: true
           - platform: darwin-arm64
             runner: macos-latest
           - platform: darwin-x64
@@ -180,14 +192,14 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.target }}
 
-      - name: Install Zig (armv7 musl)
-        if: matrix.zig == true
+      - name: Install Zig (Linux musl)
+        if: matrix.musl == true
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.15.1
 
-      - name: Install cargo-zigbuild (armv7 musl)
-        if: matrix.zig == true
+      - name: Install cargo-zigbuild (Linux musl)
+        if: matrix.musl == true
         run: cargo install cargo-zigbuild --version 0.23.4 --locked
 
       - name: Cache cargo
@@ -197,7 +209,7 @@ jobs:
           cache-targets: "true"
 
       - name: Prepare bundled ripgrep (armv7 musl)
-        if: matrix.zig == true
+        if: matrix.armv7 == true
         shell: bash
         run: |
           set -euo pipefail
@@ -206,7 +218,7 @@ jobs:
           echo "GROK_SHELL_BUNDLE_RG_PATH=${RG_PATH}" >> "$GITHUB_ENV"
 
       - name: Fetch and patch vendor crates (armv7 musl)
-        if: matrix.zig == true
+        if: matrix.armv7 == true
         shell: bash
         run: |
           set -euo pipefail
@@ -222,7 +234,7 @@ jobs:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C force-unwind-tables=yes -C target-feature=+crt-static -C link-arg=/DEBUG:NONE' || '' }}
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.zig || false }}" == "true" ]]; then
+          if [[ "${{ matrix.musl || false }}" == "true" ]]; then
             cargo zigbuild -p xai-grok-pager-bin --release --target "${{ matrix.target }}" \
               --manifest-path .work/src/Cargo.toml
           elif [[ -n "${{ matrix.target }}" ]]; then
@@ -233,22 +245,13 @@ jobs:
               --manifest-path .work/src/Cargo.toml
           fi
 
-      - name: Verify armv7 static musl binary
-        if: matrix.platform == 'linux-armv7'
+      - name: Verify Linux static musl binary
+        if: startsWith(matrix.platform, 'linux-')
         shell: bash
         run: |
           set -euo pipefail
           BIN=".work/src/target/${{ matrix.target }}/release/gork"
-          file "$BIN"
-          readelf -h "$BIN" | grep -Eq 'Machine:[[:space:]]+ARM'
-          if readelf -l "$BIN" | grep -q 'Requesting program interpreter'; then
-            echo "armv7 artifact is dynamically linked (PT_INTERP present)" >&2
-            exit 1
-          fi
-          if readelf -d "$BIN" 2>/dev/null | grep -q '(NEEDED)'; then
-            echo "armv7 artifact has dynamic NEEDED entries" >&2
-            exit 1
-          fi
+          bash maint/scripts/verify_static_linux_binary.sh "$BIN" "${{ matrix.platform }}"
 
       - name: Package
         shell: bash
@@ -363,7 +366,7 @@ jobs:
           - Coding-data retention: **locked to opt-out**
           - Vendor auto-update (x.ai/cli): **hard-disabled** — update from this page or rebuild from this repository
 
-          Platform matrix: Windows x64/arm64, Linux x64/arm64/armv7, macOS x64/arm64. The armv7 Linux artifact is static musl for old-kernel portability. macOS binaries are unsigned: \`xattr -d com.apple.quarantine gork\` after extracting.
+          Platform matrix: Windows x64/arm64, Linux x64/arm64/armv7, macOS x64/arm64. All Linux artifacts are static musl to avoid target-host glibc dependencies; armv7 additionally preserves old-kernel portability. macOS binaries are unsigned: \`xattr -d com.apple.quarantine gork\` after extracting.
 
           Verified in CI before this release: privacy contracts, patch-queue apply, cargo audit, and a extract-and-run smoke of every shipped archive.
           EOF
