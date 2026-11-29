@@ -1,4 +1,4 @@
-# Vendor crate patches (armv7 / musl / ancient kernels)
+# Vendor crate patches (Linux musl / armv7 / ancient kernels)
 
 These patches are **not** part of the upstream product tree series under
 `maint/patches/`. They modify third-party crates in
@@ -6,15 +6,16 @@ These patches are **not** part of the upstream product tree series under
 
 ## When to apply
 
-Run after dependency download and **before** `cargo build` when targeting:
+Run after dependency download and **before** `cargo build` for Linux musl targets.
 
-- `armv7-unknown-linux-musleabihf` / `armv7-unknown-linux-gnueabihf`
-- Ancient Linux kernels (e.g. 3.4 / CyanogenMod) where `/proc/sys/kernel/random/entropy_avail`
-  stays below 256 and AWS-LC would otherwise block forever on `RNDGETENTCNT`
+- `x86_64-unknown-linux-musl`: sqlite-vec musl typedef compatibility
+- `aarch64-unknown-linux-musl`: sqlite-vec musl typedef compatibility
+- `armv7-unknown-linux-musleabihf`: sqlite-vec plus ARM/ancient-kernel patches,
+  including the AWS-LC entropy workaround for old kernels
 
 ```bash
 # from the gork-build recipe repo root (after checkout + cargo fetch)
-./maint/scripts/apply_vendor_patches.sh
+./maint/scripts/apply_vendor_patches.sh --target x86_64-unknown-linux-musl
 ```
 
 The script is idempotent: it greps for a marker string and skips crates that

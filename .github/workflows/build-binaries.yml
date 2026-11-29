@@ -203,13 +203,13 @@ jobs:
           echo "GROK_TOOLS_BUNDLE_RG_PATH=${RG_PATH}" >> "$GITHUB_ENV"
           echo "GROK_SHELL_BUNDLE_RG_PATH=${RG_PATH}" >> "$GITHUB_ENV"
 
-      - name: Fetch and patch vendor crates (armv7 musl)
-        if: matrix.armv7 == true
+      - name: Fetch and patch vendor crates (Linux musl)
+        if: matrix.musl == true
         shell: bash
         run: |
           set -euo pipefail
           cargo fetch --manifest-path .work/src/Cargo.toml --target "${{ matrix.target }}"
-          bash maint/scripts/apply_vendor_patches.sh
+          bash maint/scripts/apply_vendor_patches.sh --target "${{ matrix.target }}"
 
       - name: Build gork
         shell: bash
