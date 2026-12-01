@@ -188,3 +188,11 @@ id = "official-stable-vcs-watch-parity"
 file = "0087-official-stable-vcs-watch-parity.patch"
 critical = true
 contracts = []
+
+# Unix shells provide PPID as a runtime shell parameter; hook preflight must
+# not require it to be exported in the parent process environment.
+[[patch]]
+id = "hook-shell-runtime-env"
+file = "0088-hook-shell-runtime-env.patch"
+critical = true
+contracts = []
