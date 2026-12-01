@@ -1,0 +1,61 @@
+name: Retry unacquired macOS runners
+
+on:
+  workflow_run:
+    workflows:
+      - Build Binaries
+      - Release
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retry only hosted macOS jobs cancelled before acquiring a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          jobs_json="$(gh api             "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100")"
+
+          unacquired="$(jq -r '
+            [
+              .jobs[]
+              | select(.conclusion == "cancelled")
+              | select((.runner_name // "") == "")
+              | select(((.steps // []) | length) == 0)
+              | select(
+                  ((.labels // []) | any(
+                    . == "macos-latest"
+                    or . == "macos-15"
+                    or . == "macos-15-intel"
+                    or . == "macos-26"
+                    or . == "macos-26-intel"
+                  ))
+                )
+              | .name
+            ]
+            | .[]
+          ' <<<"$jobs_json")"
+
+          if [[ -z "$unacquired" ]]; then
+            echo "No unacquired macOS hosted-runner jobs; not retrying a real workflow failure."
+            exit 0
+          fi
+
+          printf 'Retrying run %s attempt %s because these macOS jobs never acquired a runner:\n%s\n'             "$RUN_ID" "$ATTEMPT" "$unacquired"
+
+          gh run rerun "$RUN_ID" --failed --repo "$GH_REPO"
