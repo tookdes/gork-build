@@ -80,6 +80,9 @@ jobs:
       - name: Run strict compatibility tests
         run: cargo test -p xai-grok-sampler --manifest-path .work/src/Cargo.toml strict_ -- --nocapture
 
+      - name: Run hook shell-runtime compatibility test
+        run: cargo test -p xai-grok-hooks --manifest-path .work/src/Cargo.toml find_unresolved_skips_shell_runtime_ppid -- --nocapture
+
   build:
     name: Build ${{ matrix.platform }}
     needs: strict-tests
