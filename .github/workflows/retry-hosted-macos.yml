@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Retry only hosted macOS jobs cancelled before acquiring a runner
+      - name: Retry only pure hosted macOS runner acquisition failures
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -29,9 +29,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          jobs_json="$(gh api             "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100")"
+          jobs_json="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100")"
 
-          unacquired="$(jq -r '
+          unacquired_json="$(jq -c '
             [
               .jobs[]
               | select(.conclusion == "cancelled")
@@ -46,16 +46,37 @@ jobs:
                     or . == "macos-26-intel"
                   ))
                 )
-              | .name
+              | {id, name}
             ]
-            | .[]
           ' <<<"$jobs_json")"
 
-          if [[ -z "$unacquired" ]]; then
-            echo "No unacquired macOS hosted-runner jobs; not retrying a real workflow failure."
+          unacquired_count="$(jq 'length' <<<"$unacquired_json")"
+          problem_count="$(jq '
+            [
+              .jobs[]
+              | select(
+                  .conclusion == "failure"
+                  or .conclusion == "cancelled"
+                  or .conclusion == "timed_out"
+                  or .conclusion == "action_required"
+                  or .conclusion == "startup_failure"
+                  or .conclusion == "stale"
+                )
+            ]
+            | length
+          ' <<<"$jobs_json")"
+
+          if [[ "$unacquired_count" -eq 0 ]]; then
+            echo "No unacquired macOS hosted-runner jobs; not retrying."
             exit 0
           fi
 
-          printf 'Retrying run %s attempt %s because these macOS jobs never acquired a runner:\n%s\n'             "$RUN_ID" "$ATTEMPT" "$unacquired"
+          if [[ "$problem_count" -ne "$unacquired_count" ]]; then
+            echo "A real workflow failure exists alongside the macOS runner cancellation; not auto-retrying."
+            exit 0
+          fi
+
+          unacquired_names="$(jq -r '.[].name' <<<"$unacquired_json")"
+          printf 'Retrying run %s attempt %s because all problem jobs are unacquired macOS runners:\n%s\n'             "$RUN_ID" "$ATTEMPT" "$unacquired_names"
 
           gh run rerun "$RUN_ID" --failed --repo "$GH_REPO"
