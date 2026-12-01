@@ -15,8 +15,8 @@ Gork-Patch-Id: hook-shell-runtime-env
 Gork-Invariant: unix-hook-ppid-expands-at-shell-runtime
 Gork-Risk: critical
 ---
- crates/codegen/xai-grok-hooks/src/runner/command.rs | 15 +++++++++++++++
- 1 file changed, 15 insertions(+)
+ crates/codegen/xai-grok-hooks/src/runner/command.rs | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
 
 diff --git a/crates/codegen/xai-grok-hooks/src/runner/command.rs b/crates/codegen/xai-grok-hooks/src/runner/command.rs
 --- a/crates/codegen/xai-grok-hooks/src/runner/command.rs
@@ -34,7 +34,7 @@ diff --git a/crates/codegen/xai-grok-hooks/src/runner/command.rs b/crates/codege
          if RUNNER_ALWAYS_SET_ENV.contains(&r.name) {
              continue;
          }
-@@ -2236,6 +2241,16 @@ mod tests {
+@@ -2236,6 +2241,19 @@ mod tests {
              "shell special params should not be flagged, got {v:?}"
          );
      }
@@ -45,7 +45,10 @@ diff --git a/crates/codegen/xai-grok-hooks/src/runner/command.rs b/crates/codege
 +        let env = std::collections::HashMap::new();
 +        for command in [r#"echo "${PPID}""#, "echo $PPID"] {
 +            let v = find_unresolved_env_vars(command, &env);
-+            assert!(v.is_empty(), "`{command}` should leave PPID to the shell, got {v:?}");
++            assert!(
++                v.is_empty(),
++                "`{command}` should leave PPID to the shell, got {v:?}"
++            );
 +        }
 +    }
 +

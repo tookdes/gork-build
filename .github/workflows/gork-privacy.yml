@@ -236,6 +236,14 @@ jobs:
           workspaces: ".work/src -> target"
           shared-key: build-gork
           cache-targets: "true"
+      - name: Export Gork version
+        run: |
+          set -euo pipefail
+          VER="$(sed -n 's/^gork_version = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)"
+          test -n "$VER"
+          echo "GROK_VERSION=$VER" >> "$GITHUB_ENV"
+      - name: Prepare pinned bundled search tools
+        run: bash maint/scripts/prepare_bundled_search_tools.sh linux-x64
       - name: Build gork (release)
         working-directory: .work/src
         run: cargo build -p xai-grok-pager-bin --release
@@ -254,7 +262,7 @@ jobs:
       - name: Package linux-x64 like a GitHub Release
         run: |
           set -euo pipefail
-          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
+          VER=$(sed -n 's/^gork_version = "\(.*\)"/\1/p' maint/upstream.lock.toml | head -1)
           ASSET=$(bash maint/scripts/package_gork.sh \
             --bin .work/src/target/release/gork \
             --platform linux-x64 \

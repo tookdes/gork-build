@@ -197,14 +197,10 @@ jobs:
           test -n "$VER"
           echo "GROK_VERSION=$VER" >> "$GITHUB_ENV"
 
-      - name: Prepare bundled ripgrep (armv7 musl)
-        if: matrix.armv7 == true
+      - name: Prepare pinned bundled search tools
+        if: runner.os != 'Windows'
         shell: bash
-        run: |
-          set -euo pipefail
-          RG_PATH="$(bash maint/scripts/prepare_armv7_ripgrep.sh)"
-          echo "GROK_TOOLS_BUNDLE_RG_PATH=${RG_PATH}" >> "$GITHUB_ENV"
-          echo "GROK_SHELL_BUNDLE_RG_PATH=${RG_PATH}" >> "$GITHUB_ENV"
+        run: bash maint/scripts/prepare_bundled_search_tools.sh "${{ matrix.platform }}"
 
       - name: Fetch and patch vendor crates (Linux musl)
         if: matrix.musl == true
