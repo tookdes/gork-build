@@ -15,13 +15,13 @@ Gork-Patch-Id: hook-shell-runtime-env
 Gork-Invariant: unix-hook-ppid-expands-at-shell-runtime
 Gork-Risk: critical
 ---
- crates/codegen/xai-grok-hooks/src/runner/command.rs | 17 +++++++++++++++++
- 1 file changed, 17 insertions(+)
+ crates/codegen/xai-grok-hooks/src/runner/command.rs | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
 
 diff --git a/crates/codegen/xai-grok-hooks/src/runner/command.rs b/crates/codegen/xai-grok-hooks/src/runner/command.rs
 --- a/crates/codegen/xai-grok-hooks/src/runner/command.rs
 +++ b/crates/codegen/xai-grok-hooks/src/runner/command.rs
-@@ -548,6 +548,12 @@ fn find_unresolved_env_vars(
+@@ -548,7 +548,12 @@ fn find_unresolved_env_vars(
      for r in crate::env_expand::iter_env_var_references(command_str) {
          if r.name.is_empty() || r.has_modifier {
              continue;
@@ -34,7 +34,7 @@ diff --git a/crates/codegen/xai-grok-hooks/src/runner/command.rs b/crates/codege
          if RUNNER_ALWAYS_SET_ENV.contains(&r.name) {
              continue;
          }
-@@ -2238,6 +2244,17 @@ mod tests {
+@@ -2236,6 +2241,16 @@ mod tests {
              "shell special params should not be flagged, got {v:?}"
          );
      }

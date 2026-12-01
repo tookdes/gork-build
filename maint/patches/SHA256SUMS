@@ -24,4 +24,4 @@ c808b17e4106ff3f133628fa303c323bf63d102458c104e6fdb53122aa7743be  0081-package-p
 815e97c7a2681a146f6d5ecd7d8d14480022637f2a8c4b841ee230236fcd3cc7  0085-official-stable-cli-links-parity.patch
 350080611f1eb9ee2a53c10c351be4ffe6110bf894239330fa8ab3cbceb8a48f  0086-official-stable-headless-error-parity.patch
 80d9c44c70a1b937c10ed29ce2e7ba543dd54e6fbe3a63f809aefb837a56533e  0087-official-stable-vcs-watch-parity.patch
-728f94b513a677bddcf16669d887db60b6ccc994832a25f3198ac41b608116c8  0088-hook-shell-runtime-env.patch
+7276202a418b5ca581abd53fed8aabb5b8fae5303a60accdbedb31dbe4500171  0088-hook-shell-runtime-env.patch
