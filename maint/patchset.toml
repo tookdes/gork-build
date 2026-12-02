@@ -196,3 +196,12 @@ id = "hook-shell-runtime-env"
 file = "0088-hook-shell-runtime-env.patch"
 critical = true
 contracts = []
+
+# Backport official stable 1.0.94-1.0.96 CLI surface missing from the
+# public 1.0.45 source mirror: --image, mcp list-tools/login, --add-dir,
+# and the --allowed-tools alias of --allow.
+[[patch]]
+id = "official-stable-cli-surface-parity"
+file = "0089-official-stable-cli-surface-parity.patch"
+critical = true
+contracts = []
