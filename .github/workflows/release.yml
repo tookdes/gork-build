@@ -122,7 +122,8 @@ jobs:
             musl: true
             armv7: true
           - platform: darwin-arm64
-            runner: macos-15
+            runner: macos-15-intel
+            target: aarch64-apple-darwin
           - platform: darwin-x64
             runner: macos-15-intel
             target: x86_64-apple-darwin
