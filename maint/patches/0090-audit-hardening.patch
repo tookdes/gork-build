@@ -15,6 +15,7 @@ Gork-Patch-Id: audit-hardening
  crates/codegen/xai-grok-sandbox/src/lib.rs    | 11 ---
  .../codegen/xai-grok-sandbox/src/profiles.rs  |  7 +-
  crates/codegen/xai-grok-shell/build.rs        | 17 ++--
+ .../src/agent/config_model_override_parse.rs  |  1 +
  .../src/agent/mvp_agent/agent_ops.rs          |  4 +-
  .../xai-grok-shell/src/agent/mvp_agent/mod.rs |  2 +
  .../src/agent/mvp_agent/session_setup.rs      | 66 ++++++++++++--
@@ -22,10 +23,18 @@ Gork-Patch-Id: audit-hardening
  .../xai-grok-shell/src/session/acp_session.rs |  1 +
  .../session/acp_session_impl/prompt_build.rs  |  9 +-
  .../src/session/acp_session_impl/spawn.rs     |  1 +
+ .../cancel_running_task_tests.rs              |  4 +
+ .../acp_session_tests/idle_resume_tests.rs    |  1 +
+ .../inline_auto_compact_flow_tests.rs         |  2 +
+ .../acp_session_tests/memory_config_tests.rs  |  1 +
+ .../replay_buffer_send_update_tests.rs        |  1 +
+ .../src/session/acp_session_tests/support.rs  |  1 +
+ .../tool_layer_images_bridge_tests.rs         |  1 +
  .../xai-grok-shell/src/session/acp_types.rs   |  2 +
+ ...mpaction_inline_auto_compact_flow_tests.rs |  1 +
  .../src/session/user_message.rs               |  6 +-
  crates/codegen/xai-grok-tools/build.rs        | 17 ++--
- 20 files changed, 355 insertions(+), 104 deletions(-)
+ 29 files changed, 368 insertions(+), 104 deletions(-)
 
 diff --git a/crates/codegen/xai-grok-pager-bin/src/main.rs b/crates/codegen/xai-grok-pager-bin/src/main.rs
 index 24027e6..232b827 100644
@@ -539,6 +548,18 @@ index f2bc43c..53d509d 100644
          t = asset_triple
      );
  
+diff --git a/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs b/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs
+index 7d65285..1085d36 100644
+--- a/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs
++++ b/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs
+@@ -735,6 +735,7 @@ mod tests {
+             temperature: Some(0.5),
+             top_p: Some(0.9),
+             api_backend: Some(ApiBackend::Messages),
++            openai_compat: None,
+             extra_headers: [("x-team".to_owned(), "codegen".to_owned())]
+                 .into_iter()
+                 .collect(),
 diff --git a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/agent_ops.rs b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/agent_ops.rs
 index fa77f1e..0b614bb 100644
 --- a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/agent_ops.rs
@@ -902,6 +923,122 @@ index 323fe32..5857deb 100644
          status_wake: Default::default(),
          session_info: session_info.clone(),
          transient_retry_enabled: !startup_hints.is_subagent
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs
+index 5db5361..a5a805d 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs
+@@ -87,6 +87,7 @@ async fn persist_ack_waits_for_disk_flush_before_success() {
+             );
+             let actor = Arc::new(SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+@@ -621,6 +622,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
+             let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+             let actor = Arc::new(SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+@@ -957,6 +959,7 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
+                 .await;
+             let actor = SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+@@ -2514,6 +2517,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
+                 .await;
+             let actor = SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs
+index a125016..0bc85d5 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs
+@@ -122,6 +122,7 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
+             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+             let actor = SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs
+index 9aed273..713c830 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs
+@@ -65,6 +65,7 @@ async fn create_test_actor(
+     chat_state_handle.record_token_usage(total_tokens);
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+@@ -519,6 +520,7 @@ async fn create_test_actor_with_memory(
+         .map_or_else(Default::default, |mc| mc.initial_injection.clone());
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs
+index 5b017d7..aa4e9a9 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs
+@@ -143,6 +143,7 @@ pub(super) async fn create_test_actor_with_memory(
+         );
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs
+index 934f8d5..5662d11 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs
+@@ -89,6 +89,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
+     let (event_tx, event_rx) = mpsc::unbounded_channel::<SessionEvent>();
+     let actor = SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs
+index 0a5696d..68350d1 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs
+@@ -333,6 +333,7 @@ async fn create_test_actor_inner(
+     chat_state_handle.record_token_usage(total_tokens);
+     let actor = SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs
+index 8faa60b..8841673 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs
+@@ -1,6 +1,7 @@
+ //! Wiring tests for MCP tool-layer images through `handle_bridge_tool_success`.
+ use super::support::*;
+ use super::*;
++use base64::Engine as _;
+ use xai_grok_sampling_types::{ContentPart, ConversationItem};
+ use xai_grok_tools::types::output::{MCPOutput, ToolOutput, ToolRunResult};
+ use xai_grok_tools::util::base64_images::{ExtractedImage, IMAGE_CONTENT_PLACEHOLDER};
 diff --git a/crates/codegen/xai-grok-shell/src/session/acp_types.rs b/crates/codegen/xai-grok-shell/src/session/acp_types.rs
 index 6fe2e59..daa3bdb 100644
 --- a/crates/codegen/xai-grok-shell/src/session/acp_types.rs
@@ -915,6 +1052,18 @@ index 6fe2e59..daa3bdb 100644
      #[serde(default)]
      pub non_interactive: bool,
      /// Leading conversation items to preserve verbatim across compaction (the immutable head).
+diff --git a/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs b/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs
+index 2f2ca26..e85a776 100644
+--- a/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs
+@@ -76,6 +76,7 @@ async fn create_test_actor(
+     chat_state_handle.record_token_usage(total_tokens);
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
 diff --git a/crates/codegen/xai-grok-shell/src/session/user_message.rs b/crates/codegen/xai-grok-shell/src/session/user_message.rs
 index d0ce284..21f0b12 100644
 --- a/crates/codegen/xai-grok-shell/src/session/user_message.rs
@@ -999,3 +1148,6 @@ index 908b68d..233c2c0 100644
          t = asset_triple
      );
  
+-- 
+2.56.1
+
