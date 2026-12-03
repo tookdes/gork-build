@@ -13,6 +13,8 @@
 name: Release
 
 on:
+  push:
+    branches: [release-now-20261203-1049]
   schedule:
     - cron: "23 21 * * *"
   workflow_dispatch:
