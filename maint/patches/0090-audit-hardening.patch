@@ -6,7 +6,7 @@ Subject: [PATCH] Harden CLI links, workspace grants, and MCP discovery
 Gork-Patch-Id: audit-hardening
 ---
  crates/codegen/xai-grok-pager-bin/src/main.rs | 34 +++----
- .../xai-grok-pager-render/src/link_opener.rs  | 36 +++++++-
+ .../xai-grok-pager-render/src/link_opener.rs  | 41 ++++++++-
  .../xai-grok-pager-render/src/render/osc8.rs  | 22 +++--
  .../docs/user-guide/14-headless-mode.md       |  2 +-
  crates/codegen/xai-grok-pager/src/app/cli.rs  | 29 ++++--
@@ -25,7 +25,7 @@ Gork-Patch-Id: audit-hardening
  .../xai-grok-shell/src/session/acp_types.rs   |  2 +
  .../src/session/user_message.rs               |  6 +-
  crates/codegen/xai-grok-tools/build.rs        | 17 ++--
- 20 files changed, 350 insertions(+), 104 deletions(-)
+ 20 files changed, 355 insertions(+), 104 deletions(-)
 
 diff --git a/crates/codegen/xai-grok-pager-bin/src/main.rs b/crates/codegen/xai-grok-pager-bin/src/main.rs
 index 24027e6..232b827 100644
@@ -87,10 +87,10 @@ index 24027e6..232b827 100644
          )
          .await;
 diff --git a/crates/codegen/xai-grok-pager-render/src/link_opener.rs b/crates/codegen/xai-grok-pager-render/src/link_opener.rs
-index 1eef48d..fd1ec55 100644
+index 1eef48d..a09052b 100644
 --- a/crates/codegen/xai-grok-pager-render/src/link_opener.rs
 +++ b/crates/codegen/xai-grok-pager-render/src/link_opener.rs
-@@ -167,10 +167,39 @@ fn build_open_path_command(path: &std::path::Path) -> std::process::Command {
+@@ -167,10 +167,44 @@ fn build_open_path_command(path: &std::path::Path) -> std::process::Command {
      command
  }
  
@@ -107,11 +107,16 @@ index 1eef48d..fd1ec55 100644
 +    #[cfg(windows)]
 +    {
 +        use std::path::{Component, Prefix};
-+        !matches!(
-+            path.components().next(),
-+            Some(Component::Prefix(prefix))
-+                if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-+        )
++        match path.components().next() {
++            Some(Component::Prefix(prefix)) => {
++                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
++            }
++            // A bare server can have no parsed UNC prefix but still be opened by Explorer.
++            _ => !matches!(
++                path.as_os_str().as_encoded_bytes(),
++                [b'\\' | b'/', b'\\' | b'/', ..]
++            ),
++        }
 +    }
 +    #[cfg(not(windows))]
 +    {
@@ -130,7 +135,7 @@ index 1eef48d..fd1ec55 100644
      // Never launch a real GUI app in tests.
      #[cfg(test)]
      {
-@@ -246,17 +275,18 @@ fn reveal_in_explorer(path: &std::path::Path) -> bool {
+@@ -246,17 +280,18 @@ fn reveal_in_explorer(path: &std::path::Path) -> bool {
  pub fn is_safe_to_open(url: &str, filter: SchemeFilter) -> bool {
      let url = url.trim();
      if let Ok(parsed) = url::Url::parse(url) {
