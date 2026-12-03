@@ -32,12 +32,14 @@ case "$PLATFORM" in
     ;;
 esac
 
-if readelf -l "$BIN" | grep -Eq 'INTERP|Requesting program interpreter'; then
+PROGRAM_HEADERS="$(readelf -l "$BIN")"
+if grep -Eq 'INTERP|Requesting program interpreter' <<<"$PROGRAM_HEADERS"; then
   echo "$PLATFORM artifact is dynamically linked (PT_INTERP present)" >&2
   exit 1
 fi
 
-if readelf -d "$BIN" 2>/dev/null | grep -q '(NEEDED)'; then
+DYNAMIC="$(readelf -d "$BIN")"
+if grep -q '(NEEDED)' <<<"$DYNAMIC"; then
   echo "$PLATFORM artifact has dynamic NEEDED entries" >&2
   exit 1
 fi

@@ -205,3 +205,10 @@ id = "official-stable-cli-surface-parity"
 file = "0089-official-stable-cli-surface-parity.patch"
 critical = true
 contracts = []
+
+# Local links only, scoped workspace grants, bounded image/MCP input, and portable ARM64 helpers.
+[[patch]]
+id = "audit-hardening"
+file = "0090-audit-hardening.patch"
+critical = true
+contracts = []

@@ -26,3 +26,4 @@ c808b17e4106ff3f133628fa303c323bf63d102458c104e6fdb53122aa7743be  0081-package-p
 80d9c44c70a1b937c10ed29ce2e7ba543dd54e6fbe3a63f809aefb837a56533e  0087-official-stable-vcs-watch-parity.patch
 6cd2adb28bfc758fc618452ee2ae6d4d7447c4279599df768a042b7f791f4607  0088-hook-shell-runtime-env.patch
 8e179d054e03701371641296f936d6ac916fd029e0a6aa0fb8d4a19afddb5c4f  0089-official-stable-cli-surface-parity.patch
+fe78fa0bd3aac58ebae448b606f06f01a3090481e56eb67477035455b1c55d4b  0090-audit-hardening.patch
