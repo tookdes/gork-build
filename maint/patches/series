@@ -27,3 +27,4 @@
 0087-official-stable-vcs-watch-parity.patch
 0088-hook-shell-runtime-env.patch
 0089-official-stable-cli-surface-parity.patch
+0090-audit-hardening.patch

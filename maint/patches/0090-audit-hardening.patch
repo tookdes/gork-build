@@ -1,0 +1,1153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gork Build <gork-ci@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 23:03:49 -0800
+Subject: [PATCH] Harden CLI links, workspace grants, and MCP discovery
+
+Gork-Patch-Id: audit-hardening
+---
+ crates/codegen/xai-grok-pager-bin/src/main.rs | 34 +++----
+ .../xai-grok-pager-render/src/link_opener.rs  | 41 ++++++++-
+ .../xai-grok-pager-render/src/render/osc8.rs  | 22 +++--
+ .../docs/user-guide/14-headless-mode.md       |  2 +-
+ crates/codegen/xai-grok-pager/src/app/cli.rs  | 29 ++++--
+ crates/codegen/xai-grok-pager/src/headless.rs |  7 +-
+ .../xai-grok-pager/src/headless/cli.rs        | 91 +++++++++++++++++--
+ crates/codegen/xai-grok-sandbox/src/lib.rs    | 11 ---
+ .../codegen/xai-grok-sandbox/src/profiles.rs  |  7 +-
+ crates/codegen/xai-grok-shell/build.rs        | 17 ++--
+ .../src/agent/config_model_override_parse.rs  |  1 +
+ .../src/agent/mvp_agent/agent_ops.rs          |  4 +-
+ .../xai-grok-shell/src/agent/mvp_agent/mod.rs |  2 +
+ .../src/agent/mvp_agent/session_setup.rs      | 66 ++++++++++++--
+ .../codegen/xai-grok-shell/src/mcp_doctor.rs  | 90 +++++++++++++++---
+ .../xai-grok-shell/src/session/acp_session.rs |  1 +
+ .../session/acp_session_impl/prompt_build.rs  |  9 +-
+ .../src/session/acp_session_impl/spawn.rs     |  1 +
+ .../cancel_running_task_tests.rs              |  4 +
+ .../acp_session_tests/idle_resume_tests.rs    |  1 +
+ .../inline_auto_compact_flow_tests.rs         |  2 +
+ .../acp_session_tests/memory_config_tests.rs  |  1 +
+ .../replay_buffer_send_update_tests.rs        |  1 +
+ .../src/session/acp_session_tests/support.rs  |  1 +
+ .../tool_layer_images_bridge_tests.rs         |  1 +
+ .../xai-grok-shell/src/session/acp_types.rs   |  2 +
+ ...mpaction_inline_auto_compact_flow_tests.rs |  1 +
+ .../src/session/user_message.rs               |  6 +-
+ crates/codegen/xai-grok-tools/build.rs        | 17 ++--
+ 29 files changed, 368 insertions(+), 104 deletions(-)
+
+diff --git a/crates/codegen/xai-grok-pager-bin/src/main.rs b/crates/codegen/xai-grok-pager-bin/src/main.rs
+index 24027e6..232b827 100644
+--- a/crates/codegen/xai-grok-pager-bin/src/main.rs
++++ b/crates/codegen/xai-grok-pager-bin/src/main.rs
+@@ -2209,7 +2209,17 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
+     }
+     let add_dirs = args.resolved_add_dirs()?;
+     if !add_dirs.is_empty() {
+-        xai_grok_sandbox::set_additional_workspace_roots(add_dirs.clone());
++        if args.command.is_some() {
++            anyhow::bail!("--add-dir is supported only for interactive and headless prompts");
++        }
++        // A pre-existing or auto-spawned leader cannot inherit these sandbox grants.
++        // Keep this invocation isolated rather than widening any shared process.
++        if !args.no_leader {
++            eprintln!("--add-dir uses a standalone session instead of the shared leader");
++        }
++        args.leader = false;
++        args.no_leader = true;
++        xai_grok_sandbox::set_additional_workspace_roots(add_dirs);
+     }
+     xai_grok_shell::config::apply_sandbox(
+         None,
+@@ -2443,20 +2453,13 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
+         args.prompt_json.as_deref(),
+         args.prompt_file.as_deref(),
+     )?;
+-    if !args.images.is_empty() {
+-        if headless_prompt.is_none() && args.initial_prompt().is_none() {
+-            return Err(xai_grok_pager::headless::image_requires_prompt());
+-        }
+-        // Always validate now so bad paths fail before session start (official 1.0.96).
+-        if let Some(prompt) = headless_prompt.take() {
+-            headless_prompt = Some(prompt.attach_images(&args.images)?);
+-        } else {
+-            // The 1.0.45 TUI first-message path is text-only in this backport.
+-            // Fail closed instead of silently validating and dropping the image payload.
+-            return Err(anyhow::anyhow!(
+-                "--image with an interactive positional prompt is not supported by this backport; use -p, --prompt-file or --prompt-json"
+-            ));
+-        }
++    xai_grok_pager::headless::validate_cli_image_mode(
++        !args.images.is_empty(),
++        headless_prompt.is_some(),
++        args.initial_prompt().is_some(),
++    )?;
++    if let Some(prompt) = headless_prompt.take() {
++        headless_prompt = Some(prompt.attach_images(&args.images)?);
+     }
+     if headless_prompt.is_some() || args.memory_flush {
+         if args.memory_flush
+@@ -2527,7 +2530,6 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
+                 ),
+                 memory_flush,
+                 memory_enabled_override,
+-                add_dirs,
+             },
+         )
+         .await;
+diff --git a/crates/codegen/xai-grok-pager-render/src/link_opener.rs b/crates/codegen/xai-grok-pager-render/src/link_opener.rs
+index 1eef48d..a09052b 100644
+--- a/crates/codegen/xai-grok-pager-render/src/link_opener.rs
++++ b/crates/codegen/xai-grok-pager-render/src/link_opener.rs
+@@ -167,10 +167,44 @@ fn build_open_path_command(path: &std::path::Path) -> std::process::Command {
+     command
+ }
+ 
++pub(crate) fn local_file_url_path(parsed: &url::Url) -> Option<std::path::PathBuf> {
++    if parsed.scheme() != "file" || parsed.host_str().is_some_and(|host| host != "localhost") {
++        return None;
++    }
++    let path = parsed.to_file_path().ok()?;
++    is_local_file_path(&path).then_some(path)
++}
++
++/// Accept ordinary local paths, not Windows network or device namespaces.
++pub(crate) fn is_local_file_path(path: &std::path::Path) -> bool {
++    #[cfg(windows)]
++    {
++        use std::path::{Component, Prefix};
++        match path.components().next() {
++            Some(Component::Prefix(prefix)) => {
++                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
++            }
++            // A bare server can have no parsed UNC prefix but still be opened by Explorer.
++            _ => !matches!(
++                path.as_os_str().as_encoded_bytes(),
++                [b'\\' | b'/', b'\\' | b'/', ..]
++            ),
++        }
++    }
++    #[cfg(not(windows))]
++    {
++        let _ = path;
++        true
++    }
++}
++
+ /// Trusted filesystem path (no scheme check, unlike [`open_url`]).
+ /// Windows avoids `cmd /c start`: `%VAR%` expansion corrupts percent-encoded session paths.
+ #[allow(clippy::disallowed_methods)] // fire and forget; the child is reaped when this process exits
+ pub fn open_path(path: &std::path::Path) -> bool {
++    if !is_local_file_path(path) {
++        return false;
++    }
+     // Never launch a real GUI app in tests.
+     #[cfg(test)]
+     {
+@@ -246,17 +280,18 @@ fn reveal_in_explorer(path: &std::path::Path) -> bool {
+ pub fn is_safe_to_open(url: &str, filter: SchemeFilter) -> bool {
+     let url = url.trim();
+     if let Ok(parsed) = url::Url::parse(url) {
+-        return filter.allows(parsed.scheme());
++        return filter.allows(parsed.scheme())
++            && (parsed.scheme() != "file" || local_file_url_path(&parsed).is_some());
+     }
+     // Fallback: check for scheme via "://" prefix, lowercasing for case-insensitive comparison (SchemeFilter matches lowercase literals)
+     if let Some((scheme, _)) = url.split_once("://") {
+-        return filter.allows(&scheme.to_ascii_lowercase());
++        return !scheme.eq_ignore_ascii_case("file") && filter.allows(&scheme.to_ascii_lowercase());
+     }
+     // Defensive: url::Url::parse handles well-formed mailto, but guard against edge cases where the parser rejects a mailto-like string
+     if let Some((scheme, _)) = url.split_once(':')
+         && scheme.eq_ignore_ascii_case("mailto")
+     {
+-        return filter.allows(&scheme.to_ascii_lowercase());
++        return !scheme.eq_ignore_ascii_case("file") && filter.allows(&scheme.to_ascii_lowercase());
+     }
+     false
+ }
+diff --git a/crates/codegen/xai-grok-pager-render/src/render/osc8.rs b/crates/codegen/xai-grok-pager-render/src/render/osc8.rs
+index 87a5d60..1409412 100644
+--- a/crates/codegen/xai-grok-pager-render/src/render/osc8.rs
++++ b/crates/codegen/xai-grok-pager-render/src/render/osc8.rs
+@@ -74,6 +74,7 @@ pub fn resolve_link_target_for_context(
+                 open_target: None,
+             })
+         }
++        LinkTarget::File(path) if !crate::link_opener::is_local_file_path(path) => None,
+         LinkTarget::File(path) => Some(ResolvedLinkTarget {
+             osc8_url: file_path_to_url(path),
+             open_target: Some(LinkTarget::File(Arc::clone(path))),
+@@ -263,15 +264,20 @@ fn file_path_to_url(path: &Path) -> Option<Arc<str>> {
+         .map(|u| Arc::from(u.as_str()))
+ }
+ 
++#[cfg(test)]
++#[test]
++fn file_url_target_rejects_nonlocal_authority() {
++    assert!(file_url_target("file://files.invalid/share/document.txt").is_none());
++    #[cfg(windows)]
++    let local = "file:///C:/folder/document.txt";
++    #[cfg(not(windows))]
++    let local = "file:///folder/document.txt";
++    assert!(file_url_target(local).is_some());
++}
++
+ fn file_url_target(url: &str) -> Option<LinkTarget> {
+     let parsed = url::Url::parse(url).ok()?;
+-    if parsed.scheme() != "file" {
+-        return None;
+-    }
+-    parsed
+-        .to_file_path()
+-        .ok()
+-        .map(|path| LinkTarget::File(Arc::from(path)))
++    crate::link_opener::local_file_url_path(&parsed).map(|path| LinkTarget::File(Arc::from(path)))
+ }
+ 
+ #[cfg(test)]
+@@ -371,7 +377,7 @@ pub fn local_link_to_file_target(
+     } else {
+         relative_link_target(path, media_paths, cwd)?
+     };
+-    if !resolved.is_file() {
++    if !crate::link_opener::is_local_file_path(&resolved) || !resolved.is_file() {
+         return None;
+     }
+     Some(LinkTarget::File(Arc::from(resolved)))
+diff --git a/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md b/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md
+index 273a162..1bc455d 100644
+--- a/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md
++++ b/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md
+@@ -27,7 +27,7 @@ Grok processes the prompt, runs any necessary tools, and prints the result to st
+ | `-r, --resume <ID_OR_TITLE>` | Resume an existing session by ID, or by title for the current directory, ignoring letter case (a sole manually renamed match wins among duplicates; remaining duplicates error with their IDs; UUID-shaped values always take the ID path; scripts should prefer IDs) |
+ | `-c, --continue`        | Continue the most recent session in current directory  |
+ | `--cwd <PATH>`          | Set working directory                                 |
+-| `--add-dir <DIR>`       | Also work in this folder, beside the working directory (repeatable). The directory is a first-class workspace root for file access, sandbox grants, and context. |
++| `--add-dir <DIR>`       | Also work in this folder, beside the working directory (repeatable). The directory must already exist. Using this option runs the CLI in a standalone process instead of a shared leader. |
+ | `--image <PATH>`        | Attach an image file to a headless prompt (`-p`, `--prompt-file`, `--prompt-json`). Repeatable. Hidden from short `--help`, but is a valid flag. |
+ | `--output-format <FMT>` | Output format: `plain`, `json`, `streaming-json`, `streaming-messages-json` |
+ | `--include-partial-messages` | Emit raw `stream_event` deltas. Only affects `--output-format streaming-messages-json`; ignored (with a warning) otherwise. |
+diff --git a/crates/codegen/xai-grok-pager/src/app/cli.rs b/crates/codegen/xai-grok-pager/src/app/cli.rs
+index d4a6187..ccde880 100644
+--- a/crates/codegen/xai-grok-pager/src/app/cli.rs
++++ b/crates/codegen/xai-grok-pager/src/app/cli.rs
+@@ -1061,8 +1061,7 @@ impl PagerArgs {
+     }
+ 
+     /// Resolve `--add-dir` values against `cwd` (or the process cwd).
+-    /// Existing directories are canonicalized; missing paths are kept as absolute
+-    /// paths so official-style startup does not fail closed before the session starts.
++    /// Only existing directories are accepted; the CLI never creates grant roots.
+     pub fn resolved_add_dirs(&self) -> anyhow::Result<Vec<PathBuf>> {
+         resolve_add_dirs(&self.add_dirs, self.cwd.as_deref())
+     }
+@@ -1085,7 +1084,14 @@ pub fn resolve_add_dirs(dirs: &[PathBuf], cwd: Option<&Path>) -> anyhow::Result<
+         } else {
+             base.join(dir)
+         };
+-        out.push(dunce::canonicalize(&candidate).unwrap_or(candidate));
++        let canonical = dunce::canonicalize(&candidate)
++            .map_err(|err| anyhow::anyhow!("--add-dir: {}: {err}", candidate.display()))?;
++        if !canonical.is_dir() {
++            anyhow::bail!("--add-dir: {} is not a directory", candidate.display());
++        }
++        if !out.contains(&canonical) {
++            out.push(canonical);
++        }
+     }
+     Ok(out)
+ }
+@@ -1634,10 +1640,19 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn resolve_add_dirs_keeps_missing_absolute_paths() {
+-        let missing = PathBuf::from("/definitely-missing-gork-add-dir-xyz");
+-        let resolved = resolve_add_dirs(&[missing.clone()], None).unwrap();
+-        assert_eq!(resolved, vec![missing]);
++    fn resolve_add_dirs_rejects_missing_and_files() {
++        let tmp = tempfile::tempdir().unwrap();
++        let missing = tmp.path().join("missing");
++        let file = tmp.path().join("file");
++        std::fs::write(&file, "").unwrap();
++        assert!(resolve_add_dirs(std::slice::from_ref(&missing), None).is_err());
++        assert!(!missing.exists());
++        assert!(resolve_add_dirs(&[file], None).is_err());
++        let alias = tmp.path().join(".");
++        assert_eq!(
++            resolve_add_dirs(&[alias, tmp.path().to_owned()], None).unwrap(),
++            vec![dunce::canonicalize(tmp.path()).unwrap()]
++        );
+     }
+ 
+     #[test]
+diff --git a/crates/codegen/xai-grok-pager/src/headless.rs b/crates/codegen/xai-grok-pager/src/headless.rs
+index 77ef729..18c47bb 100644
+--- a/crates/codegen/xai-grok-pager/src/headless.rs
++++ b/crates/codegen/xai-grok-pager/src/headless.rs
+@@ -48,7 +48,7 @@ use signals::HeadlessSignals;
+ mod cli;
+ pub use cli::{
+     HeadlessPrompt, OutputFormat, image_requires_prompt, load_cli_image, parse_json_schema,
+-    parse_permission_rules_lenient, resolve_single_prompt,
++    parse_permission_rules_lenient, resolve_single_prompt, validate_cli_image_mode,
+ };
+ pub(crate) use cli::{ResolvedAgent, resolve_agent_arg};
+ use cli::{apply_agent_flag, parse_cli_agents, parse_comma_list, parse_permission_rules_strict};
+@@ -95,8 +95,6 @@ pub struct HeadlessOptions {
+     pub memory_flush: bool,
+     /// CLI `--experimental-memory` / `--no-memory` override for the headless agent.
+     pub memory_enabled_override: Option<bool>,
+-    /// Extra workspace roots from `--add-dir`.
+-    pub add_dirs: Vec<PathBuf>,
+ }
+ 
+ fn with_additional_directories(request: acp::NewSessionRequest) -> acp::NewSessionRequest {
+@@ -835,9 +833,6 @@ pub async fn run_single_turn(
+     verbatim: bool,
+     options: HeadlessOptions,
+ ) -> Result<()> {
+-    // --add-dir sandbox grants are fixed before apply_sandbox at process startup.
+-    // Never widen process-global roots from a per-session headless execution path.
+-    let _ = &options.add_dirs;
+     let signals = HeadlessSignals::install().await?;
+     xai_grok_shell::http::set_process_client_mode_headless();
+     let cwd = match options.cwd {
+diff --git a/crates/codegen/xai-grok-pager/src/headless/cli.rs b/crates/codegen/xai-grok-pager/src/headless/cli.rs
+index 48a17fa..80443c2 100644
+--- a/crates/codegen/xai-grok-pager/src/headless/cli.rs
++++ b/crates/codegen/xai-grok-pager/src/headless/cli.rs
+@@ -1,6 +1,6 @@
+ //! Headless CLI parsing: output format, prompt sources, permission rules, and agent args.
+ 
+-use std::io::Read as _;
++use std::io::{IsTerminal, Read as _};
+ use std::path::{Path, PathBuf};
+ 
+ use agent_client_protocol as acp;
+@@ -31,6 +31,9 @@ pub fn parse_json_schema(input: &str) -> anyhow::Result<serde_json::Value> {
+ /// Resolve `-p/--single`: join explicit words, or read stdin when the flag is bare.
+ pub fn resolve_single_prompt(single: Option<&[String]>) -> anyhow::Result<Option<String>> {
+     let stdin = std::io::stdin();
++    if single.is_some_and(<[String]>::is_empty) && stdin.is_terminal() {
++        anyhow::bail!("--single: provide a prompt after -p or pipe it on stdin");
++    }
+     let mut stdin = stdin.lock();
+     resolve_single_prompt_with_reader(single, &mut stdin)
+ }
+@@ -134,7 +137,27 @@ pub fn image_requires_prompt() -> anyhow::Error {
+     )
+ }
+ 
+-/// Load one `--image` path using the same allow-list and error wording as official 1.0.96.
++/// Validate image routing before starting a session. This backport's TUI first prompt is text-only.
++pub fn validate_cli_image_mode(
++    has_images: bool,
++    has_headless_prompt: bool,
++    has_positional_prompt: bool,
++) -> anyhow::Result<()> {
++    if !has_images || has_headless_prompt {
++        return Ok(());
++    }
++    if has_positional_prompt {
++        anyhow::bail!(
++            "--image with an interactive positional prompt is not supported by this backport; use -p, --prompt-file or --prompt-json"
++        );
++    }
++    Err(image_requires_prompt())
++}
++
++const MAX_CLI_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
++const MAX_CLI_IMAGE_PIXELS: u64 = 16_000_000;
++
++/// Load one `--image` path with bounded input and decoded dimensions.
+ pub fn load_cli_image(path: &Path) -> anyhow::Result<acp::ContentBlock> {
+     let display = path.display();
+     let meta = std::fs::metadata(path)
+@@ -142,15 +165,32 @@ pub fn load_cli_image(path: &Path) -> anyhow::Result<acp::ContentBlock> {
+     if !meta.is_file() {
+         anyhow::bail!("--image: '{display}' is not a regular file");
+     }
+-    let bytes = std::fs::read(path)
+-        .map_err(|e| anyhow::anyhow!("--image: '{display}' could not be read: {e}"))?;
+-    let (_w, _h, mime) = xai_grok_tools::util::image_validate::validate_image_bytes(&bytes)
+-        .map_err(|e| anyhow::anyhow!("--image: '{display}' is not an image grok can send: {e}"))?;
++    if meta.len() > MAX_CLI_IMAGE_BYTES {
++        anyhow::bail!("--image: '{display}' exceeds {MAX_CLI_IMAGE_BYTES} bytes");
++    }
++    let read_error = |e| anyhow::anyhow!("--image: '{display}' could not be read: {e}");
++    let mut bytes = Vec::new();
++    std::fs::File::open(path)
++        .map_err(read_error)?
++        .take(MAX_CLI_IMAGE_BYTES + 1)
++        .read_to_end(&mut bytes)
++        .map_err(read_error)?;
++    if bytes.len() as u64 > MAX_CLI_IMAGE_BYTES {
++        anyhow::bail!("--image: '{display}' exceeds {MAX_CLI_IMAGE_BYTES} bytes");
++    }
++    use xai_grok_tools::util::image_validate::{validate_image_bytes, validate_image_bytes_with};
++    let bad_image = |e| anyhow::anyhow!("--image: '{display}' is not an image grok can send: {e}");
++    let (w, h, _) = validate_image_bytes_with(&bytes, false).map_err(bad_image)?;
++    if u64::from(w) * u64::from(h) > MAX_CLI_IMAGE_PIXELS {
++        anyhow::bail!("--image: '{display}' exceeds {MAX_CLI_IMAGE_PIXELS} pixels");
++    }
++    let (_, _, mime) = validate_image_bytes(&bytes).map_err(bad_image)?;
+     use base64::Engine as _;
+     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+     let uri = dunce::canonicalize(path)
+         .ok()
+-        .map(|canonical| format!("file://{}", canonical.display()));
++        .and_then(|canonical| url::Url::from_file_path(canonical).ok())
++        .map(String::from);
+     Ok(acp::ContentBlock::Image(
+         acp::ImageContent::new(data, mime).uri(uri),
+     ))
+@@ -347,6 +387,43 @@ mod tests {
+         assert_eq!(input.position(), 0);
+     }
+ 
++    #[test]
++    fn interactive_cli_image_is_rejected_before_session_start() {
++        let error = validate_cli_image_mode(true, false, true).unwrap_err();
++        assert!(error.to_string().contains("interactive positional prompt"));
++        assert!(validate_cli_image_mode(true, true, false).is_ok());
++        assert!(validate_cli_image_mode(true, false, false).is_err());
++        assert!(validate_cli_image_mode(false, false, true).is_ok());
++    }
++
++    #[test]
++    fn load_cli_image_bounds_bytes_and_encodes_local_uri() {
++        let dir = tempfile::tempdir().unwrap();
++        let huge = dir.path().join("huge.png");
++        std::fs::File::create(&huge)
++            .unwrap()
++            .set_len(MAX_CLI_IMAGE_BYTES + 1)
++            .unwrap();
++        assert!(
++            load_cli_image(&huge)
++                .unwrap_err()
++                .to_string()
++                .contains("exceeds")
++        );
++
++        let path = dir.path().join("image #1.png");
++        write_tiny_png(&path);
++        let acp::ContentBlock::Image(image) = load_cli_image(&path).unwrap() else {
++            panic!("expected image block");
++        };
++        let uri = image.uri.unwrap();
++        assert!(uri.ends_with("image%20%231.png"), "{uri}");
++        assert_eq!(
++            url::Url::parse(&uri).unwrap().to_file_path().unwrap(),
++            dunce::canonicalize(path).unwrap(),
++        );
++    }
++
+     fn write_tiny_png(path: &Path) {
+         // 1x1 red PNG (IHDR + IDAT + IEND)
+         let bytes: &[u8] = &[
+diff --git a/crates/codegen/xai-grok-sandbox/src/lib.rs b/crates/codegen/xai-grok-sandbox/src/lib.rs
+index 71acf4e..1e068ba 100644
+--- a/crates/codegen/xai-grok-sandbox/src/lib.rs
++++ b/crates/codegen/xai-grok-sandbox/src/lib.rs
+@@ -141,17 +141,6 @@ pub fn set_additional_workspace_roots(dirs: Vec<PathBuf>) {
+     }
+ }
+ 
+-/// Append unique additional workspace roots (for example from an ACP `additional_directories` list).
+-pub fn add_additional_workspace_roots(dirs: impl IntoIterator<Item = PathBuf>) {
+-    if let Ok(mut guard) = ADDITIONAL_WORKSPACE_ROOTS.lock() {
+-        for dir in dirs {
+-            if !guard.iter().any(|existing| existing == &dir) {
+-                guard.push(dir);
+-            }
+-        }
+-    }
+-}
+-
+ /// Additional workspace roots recorded for this process.
+ pub fn additional_workspace_roots() -> Vec<PathBuf> {
+     ADDITIONAL_WORKSPACE_ROOTS
+diff --git a/crates/codegen/xai-grok-sandbox/src/profiles.rs b/crates/codegen/xai-grok-sandbox/src/profiles.rs
+index 0d3db12..d5a70f9 100644
+--- a/crates/codegen/xai-grok-sandbox/src/profiles.rs
++++ b/crates/codegen/xai-grok-sandbox/src/profiles.rs
+@@ -305,11 +305,8 @@ impl ProfileName {
+                 tracing::warn!(path = ?path, "skipping --add-dir read_write grant");
+                 continue;
+             };
+-            if !grant.exists() && std::fs::create_dir_all(&grant).is_err() {
+-                tracing::warn!(
+-                    path = ?grant,
+-                    "--add-dir path does not exist and could not be created, skipping"
+-                );
++            if !grant.is_dir() {
++                tracing::warn!(path = ?grant, "--add-dir no longer names a directory, skipping");
+                 continue;
+             }
+             let Some(path_str) = grant.to_str() else {
+diff --git a/crates/codegen/xai-grok-shell/build.rs b/crates/codegen/xai-grok-shell/build.rs
+index f2bc43c..53d509d 100644
+--- a/crates/codegen/xai-grok-shell/build.rs
++++ b/crates/codegen/xai-grok-shell/build.rs
+@@ -48,7 +48,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 
+     // Expose cfg so the crate can include the bundled bytes.
+     println!("cargo:rustc-cfg=bundle_rg");
+-    println!("cargo:rustc-env=GROK_SHELL_RG_VER={}", RG_VER);
++    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
++    let rg_version = if target_os == "linux" && target_arch == "aarch64" {
++        "15.2.0"
++    } else {
++        RG_VER
++    };
++    println!("cargo:rustc-env=GROK_SHELL_RG_VER={}", rg_version);
+     println!(
+         "cargo:rustc-env=GROK_SHELL_RG_GEN_DIR={}",
+         gen_dir.display()
+@@ -56,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 
+     // If a local rg binary is provided, copy it directly and skip the target check
+     if let Some(path) = path_override {
+-        let dest = gen_dir.join(format!("rg-{}-override.bin", RG_VER));
++        let dest = gen_dir.join(format!("rg-{}-override.bin", rg_version));
+         println!("cargo:rustc-env=GROK_SHELL_RG_TARGET=override");
+         let _ = fs::remove_file(&dest);
+         fs::copy(PathBuf::from(path.clone()), &dest).map_err(|e| {
+@@ -69,13 +75,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     }
+ 
+     // Determine supported ripgrep asset triple for auto-download.
+-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+ 
+     let asset_triple = match (target_os.as_str(), target_arch.as_str()) {
+         ("macos", "aarch64") => "aarch64-apple-darwin",
+         ("macos", "x86_64") => "x86_64-apple-darwin",
+         ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+-        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
++        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+         _ => {
+             return Err(format!(
+                 "Unsupported target for ripgrep bundling: {os}-{arch}. Set GROK_SHELL_BUNDLE_RG_PATH to a local rg binary for offline or unsupported builds.",
+@@ -86,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     };
+ 
+     println!("cargo:rustc-env=GROK_SHELL_RG_TARGET={}", asset_triple);
+-    let dest = gen_dir.join(format!("rg-{}-{}.bin", RG_VER, asset_triple));
++    let dest = gen_dir.join(format!("rg-{}-{}.bin", rg_version, asset_triple));
+     let _ = fs::remove_file(&dest);
+ 
+     // The download base is overridable so sandboxed or offline CI can point at an internal mirror; it defaults to the public GitHub releases URL
+@@ -96,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     let url = format!(
+         "{base}/{v}/ripgrep-{v}-{t}.tar.gz",
+         base = download_base.trim_end_matches('/'),
+-        v = RG_VER,
++        v = rg_version,
+         t = asset_triple
+     );
+ 
+diff --git a/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs b/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs
+index 7d65285..1085d36 100644
+--- a/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs
++++ b/crates/codegen/xai-grok-shell/src/agent/config_model_override_parse.rs
+@@ -735,6 +735,7 @@ mod tests {
+             temperature: Some(0.5),
+             top_p: Some(0.9),
+             api_backend: Some(ApiBackend::Messages),
++            openai_compat: None,
+             extra_headers: [("x-team".to_owned(), "codegen".to_owned())]
+                 .into_iter()
+                 .collect(),
+diff --git a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/agent_ops.rs b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/agent_ops.rs
+index fa77f1e..0b614bb 100644
+--- a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/agent_ops.rs
++++ b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/agent_ops.rs
+@@ -4138,6 +4138,7 @@ impl MvpAgent {
+         spawn_trace: Option<xai_grok_telemetry::startup::SpawnTraceContext>,
+     ) -> Result<bool, acp::Error> {
+         let SessionSpawnOptions {
++            additional_workspace_roots,
+             session_info,
+             cwd,
+             mcp_servers,
+@@ -4259,7 +4260,8 @@ impl MvpAgent {
+             );
+             std::sync::Arc::new(TerminalRunner::new(notifier, session_info.id.clone()))
+         };
+-        let startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
++        let mut startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
++        startup_hints.additional_workspace_roots = additional_workspace_roots;
+         let hunk_plan = plan_hunk_tracking(
+             init
+                 .client_capabilities
+diff --git a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/mod.rs b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/mod.rs
+index 8fec7ce..d724de9 100644
+--- a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/mod.rs
++++ b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/mod.rs
+@@ -215,6 +215,7 @@ fn resolve_session_computer_sessions(
+     Ok(None)
+ }
+ pub(crate) struct SessionSpawnOptions<'a> {
++    pub additional_workspace_roots: Vec<PathBuf>,
+     pub session_info: SessionInfo,
+     pub cwd: AbsPathBuf,
+     pub mcp_servers: Vec<acp::McpServer>,
+@@ -365,6 +366,7 @@ pub(crate) fn chat_session_spawn_options<'a>(
+     session_yolo_mode: bool,
+ ) -> SessionSpawnOptions<'a> {
+     SessionSpawnOptions {
++        additional_workspace_roots: Vec::new(),
+         session_info,
+         cwd,
+         mcp_servers: Vec::new(),
+diff --git a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs
+index cd01d48..8efafe7 100644
+--- a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs
++++ b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs
+@@ -391,16 +391,10 @@ impl MvpAgent {
+     ) -> Result<acp::NewSessionResponse, acp::Error> {
+         let session_started_at = std::time::Instant::now();
+         reject_chat_kind_without_feature(arguments.meta.as_ref())?;
+-        let granted_add_dirs = xai_grok_sandbox::additional_workspace_roots();
+-        if arguments
+-            .additional_directories
+-            .iter()
+-            .any(|dir| !granted_add_dirs.contains(dir))
+-        {
+-            return Err(acp::Error::invalid_params().data(
+-                "additional_directories must be granted at process startup with --add-dir",
+-            ));
+-        }
++        let additional_workspace_roots = validate_additional_directories(
++            &arguments.additional_directories,
++            &xai_grok_sandbox::additional_workspace_roots(),
++        )?;
+         tracing::debug!(config = ?self.sampling_config, "Received new session request {arguments:?}");
+         let init = self.initialize_request.get().ok_or_else(|| {
+             acp::Error::invalid_params().data("initialize must be called before new_session")
+@@ -675,6 +669,7 @@ impl MvpAgent {
+                 )
+             } else {
+                 SessionSpawnOptions {
++                    additional_workspace_roots: Vec::new(),
+                     session_info: session_info.clone(),
+                     cwd: cwd.clone(),
+                     mcp_servers,
+@@ -723,6 +718,7 @@ impl MvpAgent {
+                 spawn_timer.subphase_span(),
+                 tracing::Span::current(),
+             );
++            spawn_opts.additional_workspace_roots = additional_workspace_roots;
+             self.spawn_and_register_session(init, spawn_opts, Some(spawn_trace))
+                 .await
+         };
+@@ -1249,6 +1245,7 @@ impl MvpAgent {
+                 .spawn_and_register_session(
+                     init,
+                     SessionSpawnOptions {
++                        additional_workspace_roots: Vec::new(),
+                         session_info: session_info.clone(),
+                         cwd: cwd.clone(),
+                         mcp_servers,
+@@ -2119,3 +2116,52 @@ mod session_kind_claim_tests {
+         }
+     }
+ }
++
++/// Normalize the request before comparing it with canonical startup grants.
++fn validate_additional_directories(
++    requested: &[std::path::PathBuf],
++    granted: &[std::path::PathBuf],
++) -> Result<Vec<std::path::PathBuf>, acp::Error> {
++    let rejected = || {
++        acp::Error::invalid_params()
++            .data("additional_directories must be granted at process startup with --add-dir")
++    };
++    let mut roots = Vec::new();
++    for dir in requested {
++        if granted.is_empty() || !dir.is_absolute() {
++            return Err(rejected());
++        }
++        let canonical = dunce::canonicalize(dir).map_err(|_| rejected())?;
++        if !granted.contains(&canonical) || !canonical.is_dir() {
++            return Err(rejected());
++        }
++        if !roots.contains(&canonical) {
++            roots.push(canonical);
++        }
++    }
++    Ok(roots)
++}
++
++#[cfg(test)]
++#[test]
++fn additional_directories_are_scoped_to_the_request() {
++    let tmp = tempfile::tempdir().unwrap();
++    let a = tmp.path().join("a");
++    let b = tmp.path().join("b");
++    std::fs::create_dir(&a).unwrap();
++    std::fs::create_dir(&b).unwrap();
++    let canon_a = dunce::canonicalize(&a).unwrap();
++    let canon_b = dunce::canonicalize(&b).unwrap();
++    let grants = [canon_a.clone(), canon_b];
++    assert!(
++        validate_additional_directories(&[], &grants)
++            .unwrap()
++            .is_empty()
++    );
++    assert_eq!(
++        validate_additional_directories(&[a.join(".")], &grants).unwrap(),
++        vec![canon_a],
++    );
++    assert!(validate_additional_directories(&[a], &[]).is_err());
++    assert!(validate_additional_directories(&[tmp.path().to_owned()], &grants).is_err());
++}
+diff --git a/crates/codegen/xai-grok-shell/src/mcp_doctor.rs b/crates/codegen/xai-grok-shell/src/mcp_doctor.rs
+index 3625ead..510784a 100644
+--- a/crates/codegen/xai-grok-shell/src/mcp_doctor.rs
++++ b/crates/codegen/xai-grok-shell/src/mcp_doctor.rs
+@@ -1,6 +1,6 @@
+ //! `grok mcp doctor`: runtime health check for MCP servers.
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::path::Path;
+ 
+ use serde::Serialize;
+@@ -852,9 +852,12 @@ pub fn print_report(report: &DoctorReport) {
+ 
+ /// `grok mcp list-tools <name>`: start the named server and print its tools and argument names.
+ pub async fn run_list_tools(cwd: &Path, name: &str) -> Result<(), String> {
+-    let server = find_discovered_server(cwd, name)?;
++    let compat = cli_mcp_compat()?;
++    let server = find_discovered_server(cwd, name, &compat)?;
+     let (client, service) = start_and_handshake(cwd, server).await?;
+-    let tools = list_all_tools(&service).await?;
++    let tools = tokio::time::timeout(std::time::Duration::from_secs(30), list_all_tools(&service))
++        .await
++        .map_err(|_| "MCP tools/list timed out".to_string())??;
+     drop(client);
+     if tools.is_empty() {
+         println!("No tools advertised by MCP server '{name}'.");
+@@ -873,7 +876,8 @@ pub async fn run_list_tools(cwd: &Path, name: &str) -> Result<(), String> {
+ 
+ /// `grok mcp login <name>`: run the existing browser OAuth flow for a remote MCP server.
+ pub async fn run_mcp_login(cwd: &Path, name: &str) -> Result<(), String> {
+-    let server = find_discovered_server(cwd, name)?;
++    let compat = cli_mcp_compat()?;
++    let server = find_discovered_server(cwd, name, &compat)?;
+     match mcp_servers::mcp_transport_str(&server) {
+         "stdio" => {
+             return Err(format!(
+@@ -882,7 +886,6 @@ pub async fn run_mcp_login(cwd: &Path, name: &str) -> Result<(), String> {
+         }
+         _ => {}
+     }
+-    let compat = xai_grok_tools::types::compat::CompatConfig::default();
+     let (_servers, oauth_map) = crate::util::config::load_mcp_servers_with_oauth(cwd, &compat);
+     let byo = oauth_map.get(name).cloned();
+     let noop = xai_grok_session_events::EventWriter::noop();
+@@ -901,17 +904,36 @@ pub async fn run_mcp_login(cwd: &Path, name: &str) -> Result<(), String> {
+     }
+ }
+ 
++fn cli_mcp_compat() -> Result<xai_grok_config::compat::CompatConfig, String> {
++    use xai_grok_config::compat::{CompatConfigToml, CompatEnv, resolve_compat_config};
++
++    let config = crate::config::load_effective_config()
++        .map_err(|err| format!("cannot load MCP compatibility configuration: {err}"))?;
++    let compat: CompatConfigToml = config
++        .get("compat")
++        .cloned()
++        .map(toml::Value::try_into)
++        .transpose()
++        .map_err(|err| format!("invalid [compat] configuration: {err}"))?
++        .unwrap_or_default();
++    Ok(resolve_compat_config(
++        &compat,
++        &CompatEnv::from_process(),
++        None,
++    ))
++}
++
+ fn find_discovered_server(
+     cwd: &Path,
+     name: &str,
++    compat: &xai_grok_config::compat::CompatConfig,
+ ) -> Result<agent_client_protocol::McpServer, String> {
+-    let compat = xai_grok_tools::types::compat::CompatConfig::default();
+     let plugin_registry = crate::util::config::load_cli_plugin_registry(cwd);
+     let servers = crate::session::managed_mcp::merge_managed_mcp_servers_with_policy(
+         Vec::new(),
+         cwd,
+         Some(&plugin_registry),
+-        &compat,
++        compat,
+     );
+     let Some(entry) = servers
+         .into_iter()
+@@ -921,6 +943,13 @@ fn find_discovered_server(
+             "MCP server '{name}' not found, disabled, or unavailable for this folder."
+         ));
+     };
++    cli_allowed_server(name, entry)
++}
++
++fn cli_allowed_server(
++    name: &str,
++    entry: crate::session::managed_mcp::McpServerWithPolicy,
++) -> Result<agent_client_protocol::McpServer, String> {
+     if let Some(reason) = entry.disabled_reason {
+         return Err(format!(
+             "MCP server '{name}' is blocked by organization policy: {reason}"
+@@ -963,18 +992,23 @@ async fn list_all_tools(
+     use xai_grok_mcp::rmcp::model::PaginatedRequestParams;
+     let mut tools = Vec::new();
+     let mut cursor = None;
+-    loop {
++    let mut seen_cursors = HashSet::new();
++    for _ in 0..128 {
+         let result = service
+             .list_tools(Some(PaginatedRequestParams::default().with_cursor(cursor)))
+             .await
+             .map_err(|e| format!("tools/list failed: {e}"))?;
++        if tools.len().saturating_add(result.tools.len()) > 10_000 {
++            return Err("MCP tools/list exceeded the tool limit".into());
++        }
+         tools.extend(result.tools);
+         match result.next_cursor {
+-            Some(next) => cursor = Some(next),
+-            None => break,
++            Some(next) if seen_cursors.insert(next.clone()) => cursor = Some(next),
++            Some(_) => return Err("MCP tools/list returned a repeated cursor".into()),
++            None => return Ok(tools),
+         }
+     }
+-    Ok(tools)
++    Err("MCP tools/list exceeded the page limit".into())
+ }
+ 
+ fn tool_argument_names(tool: &xai_grok_mcp::rmcp::model::Tool) -> Vec<String> {
+@@ -1241,3 +1275,37 @@ mod tests {
+         assert!(check.detail.as_deref().unwrap().contains("No such file"));
+     }
+ }
++
++#[cfg(test)]
++#[test]
++fn cli_mcp_selection_rejects_managed_block_before_connecting() {
++    use crate::session::managed_mcp::McpServerWithPolicy;
++    use agent_client_protocol::{McpServer, McpServerStdio};
++    use xai_grok_workspace::permission::resolution::McpBlockReason;
++
++    let server = McpServer::Stdio(McpServerStdio::new("blocked", "not-run"));
++    let result = cli_allowed_server(
++        "blocked",
++        McpServerWithPolicy {
++            server: server.clone(),
++            disabled_reason: Some(McpBlockReason::Deny {
++                source: "managed.toml".into(),
++            }),
++        },
++    );
++    assert!(
++        result
++            .unwrap_err()
++            .contains("blocked by organization policy")
++    );
++    assert!(
++        cli_allowed_server(
++            "allowed",
++            McpServerWithPolicy {
++                server,
++                disabled_reason: None,
++            }
++        )
++        .is_ok()
++    );
++}
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session.rs b/crates/codegen/xai-grok-shell/src/session/acp_session.rs
+index e99bac8..020f7be 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session.rs
+@@ -739,6 +739,7 @@ impl StreamApplySpan {
+     }
+ }
+ pub(crate) struct SessionActor {
++    additional_workspace_roots: Vec<std::path::PathBuf>,
+     /// Git/jj working-tree root for templated first-message prefixes, if any.
+     pub(crate) vcs_root: Option<std::path::PathBuf>,
+     pub(crate) session_info: SessionInfo,
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_impl/prompt_build.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_impl/prompt_build.rs
+index 826f41a..d890c50 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_impl/prompt_build.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_impl/prompt_build.rs
+@@ -610,12 +610,15 @@ impl SessionActor {
+             .display_cwd
+             .get()
+             .map(|s| std::path::PathBuf::from(s.as_str()));
+-        let additional_roots = xai_grok_sandbox::additional_workspace_roots();
+         let workspace_roots: Vec<&std::path::Path> = display_root
+             .as_deref()
+             .into_iter()
+             .chain(std::iter::once(on_disk_root.as_path()))
+-            .chain(additional_roots.iter().map(std::path::PathBuf::as_path))
++            .chain(
++                self.additional_workspace_roots
++                    .iter()
++                    .map(std::path::PathBuf::as_path),
++            )
+             .collect();
+         partition_rules_by_scope(files, &grok_home, &vendor_homes, &workspace_roots)
+     }
+@@ -676,7 +679,7 @@ impl SessionActor {
+         ctx.render(&bridge).await
+     }
+     fn construct_legacy_prefix(&self, cwd: &std::path::Path) -> String {
+-        construct_user_message_minimal(cwd, None)
++        construct_user_message_minimal(cwd, None, &self.additional_workspace_roots)
+     }
+     /// `None` twin: descriptor materialization is unavailable in this build.
+     fn workspace_mcps_root(_cwd: &std::path::Path) -> Option<std::path::PathBuf> {
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_impl/spawn.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_impl/spawn.rs
+index 323fe32..5857deb 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_impl/spawn.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_impl/spawn.rs
+@@ -1801,6 +1801,7 @@ pub(crate) async fn spawn_session_actor(
+     let actor_build = spawn_step!("actor_build");
+     let context_window_selection = Arc::new(std::sync::atomic::AtomicU64::new(0));
+     let session = Arc::new_cyclic(|weak: &std::sync::Weak<SessionActor>| SessionActor {
++        additional_workspace_roots: startup_hints.additional_workspace_roots.clone(),
+         status_wake: Default::default(),
+         session_info: session_info.clone(),
+         transient_retry_enabled: !startup_hints.is_subagent
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs
+index 5db5361..a5a805d 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs
+@@ -87,6 +87,7 @@ async fn persist_ack_waits_for_disk_flush_before_success() {
+             );
+             let actor = Arc::new(SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+@@ -621,6 +622,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
+             let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+             let actor = Arc::new(SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+@@ -957,6 +959,7 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
+                 .await;
+             let actor = SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+@@ -2514,6 +2517,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
+                 .await;
+             let actor = SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs
+index a125016..0bc85d5 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/idle_resume_tests.rs
+@@ -122,6 +122,7 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
+             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+             let actor = SessionActor {
+                 vcs_root: None,
++                additional_workspace_roots: Vec::new(),
+                 transient_retry_enabled: true,
+                 transient_retries_prompt_total: std::cell::Cell::new(0),
+                 transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs
+index 9aed273..713c830 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/inline_auto_compact_flow_tests.rs
+@@ -65,6 +65,7 @@ async fn create_test_actor(
+     chat_state_handle.record_token_usage(total_tokens);
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+@@ -519,6 +520,7 @@ async fn create_test_actor_with_memory(
+         .map_or_else(Default::default, |mc| mc.initial_injection.clone());
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs
+index 5b017d7..aa4e9a9 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/memory_config_tests.rs
+@@ -143,6 +143,7 @@ pub(super) async fn create_test_actor_with_memory(
+         );
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs
+index 934f8d5..5662d11 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/replay_buffer_send_update_tests.rs
+@@ -89,6 +89,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
+     let (event_tx, event_rx) = mpsc::unbounded_channel::<SessionEvent>();
+     let actor = SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs
+index 0a5696d..68350d1 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/support.rs
+@@ -333,6 +333,7 @@ async fn create_test_actor_inner(
+     chat_state_handle.record_token_usage(total_tokens);
+     let actor = SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs
+index 8faa60b..8841673 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_session_tests/tool_layer_images_bridge_tests.rs
+@@ -1,6 +1,7 @@
+ //! Wiring tests for MCP tool-layer images through `handle_bridge_tool_success`.
+ use super::support::*;
+ use super::*;
++use base64::Engine as _;
+ use xai_grok_sampling_types::{ContentPart, ConversationItem};
+ use xai_grok_tools::types::output::{MCPOutput, ToolOutput, ToolRunResult};
+ use xai_grok_tools::util::base64_images::{ExtractedImage, IMAGE_CONTENT_PLACEHOLDER};
+diff --git a/crates/codegen/xai-grok-shell/src/session/acp_types.rs b/crates/codegen/xai-grok-shell/src/session/acp_types.rs
+index 6fe2e59..daa3bdb 100644
+--- a/crates/codegen/xai-grok-shell/src/session/acp_types.rs
++++ b/crates/codegen/xai-grok-shell/src/session/acp_types.rs
+@@ -597,6 +597,8 @@ pub struct FeedbackContext {
+ #[derive(Debug, Clone, Default, serde::Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct StartupHints {
++    #[serde(skip)]
++    pub(crate) additional_workspace_roots: Vec<PathBuf>,
+     #[serde(default)]
+     pub non_interactive: bool,
+     /// Leading conversation items to preserve verbatim across compaction (the immutable head).
+diff --git a/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs b/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs
+index 2f2ca26..e85a776 100644
+--- a/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs
++++ b/crates/codegen/xai-grok-shell/src/session/compaction_inline_auto_compact_flow_tests.rs
+@@ -76,6 +76,7 @@ async fn create_test_actor(
+     chat_state_handle.record_token_usage(total_tokens);
+     SessionActor {
+         vcs_root: None,
++        additional_workspace_roots: Vec::new(),
+         transient_retry_enabled: true,
+         transient_retries_prompt_total: std::cell::Cell::new(0),
+         transient_episode_start: std::cell::Cell::new(None),
+diff --git a/crates/codegen/xai-grok-shell/src/session/user_message.rs b/crates/codegen/xai-grok-shell/src/session/user_message.rs
+index d0ce284..21f0b12 100644
+--- a/crates/codegen/xai-grok-shell/src/session/user_message.rs
++++ b/crates/codegen/xai-grok-shell/src/session/user_message.rs
+@@ -27,6 +27,7 @@ pub(crate) struct UserInfoOverride {
+ pub(crate) fn construct_user_message_minimal(
+     working_directory: &Path,
+     override_info: Option<&UserInfoOverride>,
++    additional_dirs: &[std::path::PathBuf],
+ ) -> String {
+     let local_shell;
+     let (os, shell, cwd) = match override_info {
+@@ -41,7 +42,7 @@ pub(crate) fn construct_user_message_minimal(
+         }
+     };
+     let today = chrono::Local::now().format("%Y-%m-%d");
+-    let additional = additional_directories_block();
++    let additional = additional_directories_block(additional_dirs);
+     format!(
+         r#"<user_info>
+ OS Version: {os}
+@@ -52,8 +53,7 @@ Workspace Path: {cwd}{additional}
+     )
+ }
+ 
+-fn additional_directories_block() -> String {
+-    let dirs = xai_grok_sandbox::additional_workspace_roots();
++fn additional_directories_block(dirs: &[std::path::PathBuf]) -> String {
+     if dirs.is_empty() {
+         return String::new();
+     }
+diff --git a/crates/codegen/xai-grok-tools/build.rs b/crates/codegen/xai-grok-tools/build.rs
+index 908b68d..233c2c0 100644
+--- a/crates/codegen/xai-grok-tools/build.rs
++++ b/crates/codegen/xai-grok-tools/build.rs
+@@ -270,11 +270,17 @@ fn bundle_rg() -> Result<(), Box<dyn std::error::Error>> {
+ 
+     // Expose cfg so the crate can include the bundled bytes.
+     println!("cargo:rustc-cfg=bundle_rg");
+-    println!("cargo:rustc-env=GROK_TOOLS_RG_VER={}", RG_VER);
++    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
++    let rg_version = if target_os == "linux" && target_arch == "aarch64" {
++        "15.2.0"
++    } else {
++        RG_VER
++    };
++    println!("cargo:rustc-env=GROK_TOOLS_RG_VER={}", rg_version);
+ 
+     // If a local rg binary is provided, copy it directly (skips target check).
+     if let Some(path) = path_override {
+-        let dest = gen_dir.join(format!("rg-{}-override.bin", RG_VER));
++        let dest = gen_dir.join(format!("rg-{}-override.bin", rg_version));
+         println!("cargo:rustc-env=GROK_TOOLS_RG_TARGET=override");
+         let _ = fs::remove_file(&dest);
+         fs::copy(PathBuf::from(path.clone()), &dest).map_err(|e| {
+@@ -288,12 +294,11 @@ fn bundle_rg() -> Result<(), Box<dyn std::error::Error>> {
+     }
+ 
+     // Determine supported ripgrep asset triple for auto-download.
+-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+     let asset_triple = match (target_os.as_str(), target_arch.as_str()) {
+         ("macos", "aarch64") => "aarch64-apple-darwin",
+         ("macos", "x86_64") => "x86_64-apple-darwin",
+         ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+-        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
++        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+         _ => {
+             return Err(format!(
+                 "Unsupported target for ripgrep bundling: {os}-{arch}. Set GROK_TOOLS_BUNDLE_RG_PATH to a local rg binary for offline or unsupported builds.",
+@@ -304,12 +309,12 @@ fn bundle_rg() -> Result<(), Box<dyn std::error::Error>> {
+     };
+ 
+     println!("cargo:rustc-env=GROK_TOOLS_RG_TARGET={}", asset_triple);
+-    let dest = gen_dir.join(format!("rg-{}-{}.bin", RG_VER, asset_triple));
++    let dest = gen_dir.join(format!("rg-{}-{}.bin", rg_version, asset_triple));
+     let _ = fs::remove_file(&dest);
+ 
+     let url = format!(
+         "https://github.com/BurntSushi/ripgrep/releases/download/{v}/ripgrep-{v}-{t}.tar.gz",
+-        v = RG_VER,
++        v = rg_version,
+         t = asset_triple
+     );
+ 
+-- 
+2.56.1
+

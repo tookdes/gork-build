@@ -7,6 +7,7 @@ if [[ "$#" -ne 1 ]]; then
 fi
 
 PLATFORM="$1"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 RG_VER="15.0.0"
 FD_VER=""
 RG_TRIPLE=""
@@ -23,8 +24,10 @@ case "$PLATFORM" in
     FD_SHA="e3257d48e29a6be965187dbd24ce9af564e0fe67b3e73c9bdcd180f4ec11bdde"
     ;;
   linux-arm64)
-    RG_TRIPLE="aarch64-unknown-linux-gnu"
-    RG_SHA="15f8cc2fab12d88491c54d49f38589922a9d6a7353c29b0a0856727bcdf80754"
+    # 15.2.0 provides a static ARM64 Linux asset.
+    RG_VER="15.2.0"
+    RG_TRIPLE="aarch64-unknown-linux-musl"
+    RG_SHA="800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915"
     FD_VER="10.4.2"
     FD_TRIPLE="aarch64-unknown-linux-musl"
     FD_SHA="f32d3657473fba74e2600babc8db0b93420d51169223b7e8143b2ed55d8fd9e8"
@@ -86,6 +89,9 @@ fetch_tar_binary() {
   if [[ -z "$bin" || ! -f "$bin" ]]; then
     echo "could not find $binary_name in $archive" >&2
     exit 1
+  fi
+  if [[ "$PLATFORM" == linux-* ]]; then
+    bash "$SCRIPT_DIR/verify_static_linux_binary.sh" "$bin" "$PLATFORM" >&2
   fi
   chmod +x "$bin"
   printf '%s\n' "$bin"

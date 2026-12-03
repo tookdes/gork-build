@@ -89,11 +89,20 @@ jobs:
           set -euo pipefail
           cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib allowed_tools_kebab_is_an_alias_of_allow -- --nocapture
           cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib add_dir_is_repeatable -- --nocapture
-          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib resolve_add_dirs_keeps_missing_absolute_paths -- --nocapture
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib resolve_add_dirs_rejects_missing_and_files -- --nocapture
           cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib image_flag_is_hidden_and_repeatable -- --nocapture
           cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib load_cli_image -- --nocapture
           cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib attach_images_appends_image_blocks_after_text -- --nocapture
           cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib mcp_list_tools_and_login_parse -- --nocapture
+
+      - name: Run audit security regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib interactive_cli_image_is_rejected_before_session_start -- --nocapture
+          cargo test -p xai-grok-shell --manifest-path .work/src/Cargo.toml --lib additional_directories_are_scoped_to_the_request -- --nocapture
+          cargo test -p xai-grok-shell --manifest-path .work/src/Cargo.toml --lib cli_mcp_selection_rejects_managed_block_before_connecting -- --nocapture
+          cargo test -p xai-grok-pager-render --manifest-path .work/src/Cargo.toml --lib file_url_target_rejects_nonlocal_authority -- --nocapture
 
   build:
     name: Build ${{ matrix.platform }}
