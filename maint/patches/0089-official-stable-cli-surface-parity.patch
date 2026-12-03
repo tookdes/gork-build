@@ -669,7 +669,7 @@ diff --git a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs 
 index 061460db05fa95afe7d0fa8aba726c34a7bbec5d..3e04f9f16ad3c5d891789d4dd98cb2f2ad8cb126 100644
 --- a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs
 +++ b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs
-@@ -391,6 +391,15 @@ impl MvpAgent {
+@@ -391,6 +391,16 @@ impl MvpAgent {
      ) -> Result<acp::NewSessionResponse, acp::Error> {
          let session_started_at = std::time::Instant::now();
          reject_chat_kind_without_feature(arguments.meta.as_ref())?;
@@ -690,7 +690,7 @@ diff --git a/crates/codegen/xai-grok-shell/src/mcp_doctor.rs b/crates/codegen/xa
 index 6d1e72db59902f1a1ed75711c408a088bbf7464d..9f3dede3bf8f9805c3d0b0f777485fbd1d356784 100644
 --- a/crates/codegen/xai-grok-shell/src/mcp_doctor.rs
 +++ b/crates/codegen/xai-grok-shell/src/mcp_doctor.rs
-@@ -850,6 +850,139 @@ pub fn print_report(report: &DoctorReport) {
+@@ -850,6 +850,141 @@ pub fn print_report(report: &DoctorReport) {
      println!();
  }
  
