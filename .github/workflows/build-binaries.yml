@@ -83,6 +83,18 @@ jobs:
       - name: Run hook shell-runtime compatibility test
         run: cargo test -p xai-grok-hooks --manifest-path .work/src/Cargo.toml find_unresolved_skips_shell_runtime_ppid -- --nocapture
 
+      - name: Run official CLI surface parity tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib allowed_tools_kebab_is_an_alias_of_allow -- --nocapture
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib add_dir_is_repeatable -- --nocapture
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib resolve_add_dirs_keeps_missing_absolute_paths -- --nocapture
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib image_flag_is_hidden_and_repeatable -- --nocapture
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib load_cli_image -- --nocapture
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib attach_images_appends_image_blocks_after_text -- --nocapture
+          cargo test -p xai-grok-pager --manifest-path .work/src/Cargo.toml --lib mcp_list_tools_and_login_parse -- --nocapture
+
   build:
     name: Build ${{ matrix.platform }}
     needs: strict-tests

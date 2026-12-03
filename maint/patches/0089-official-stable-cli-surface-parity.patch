@@ -62,11 +62,11 @@ index 11fba61c1cb129bb55f471dd4bc75efe7bccca69..9b07910f578826cc78f32b6a740bd7fb
 +        if let Some(prompt) = headless_prompt.take() {
 +            headless_prompt = Some(prompt.attach_images(&args.images)?);
 +        } else {
-+            for path in &args.images {
-+                let _ = xai_grok_pager::headless::load_cli_image(path)?;
-+            }
-+            // Interactive positional + --image: files are validated. Attaching them to
-+            // the TUI first message is not wired in this backport (headless is).
++            // The 1.0.45 TUI first-message path is text-only in this backport.
++            // Fail closed instead of silently validating and dropping the image payload.
++            return Err(anyhow::anyhow!(
++                "--image with an interactive positional prompt is not supported by this backport; use -p, --prompt-file or --prompt-json"
++            ));
 +        }
 +    }
      if headless_prompt.is_some() || args.memory_flush {
@@ -405,9 +405,9 @@ index b879cb0d098f110efa7ae999ef604f146fef2d7f..4cbbacdd76b848d0ce1313e936fe61c7
      verbatim: bool,
      options: HeadlessOptions,
  ) -> Result<()> {
-+    if !options.add_dirs.is_empty() {
-+        xai_grok_sandbox::add_additional_workspace_roots(options.add_dirs.clone());
-+    }
++    // --add-dir sandbox grants are fixed before apply_sandbox at process startup.
++    // Never widen process-global roots from a per-session headless execution path.
++    let _ = &options.add_dirs;
      let signals = HeadlessSignals::install().await?;
      xai_grok_shell::http::set_process_client_mode_headless();
      let cwd = match options.cwd {
@@ -669,14 +669,19 @@ diff --git a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs 
 index 061460db05fa95afe7d0fa8aba726c34a7bbec5d..3e04f9f16ad3c5d891789d4dd98cb2f2ad8cb126 100644
 --- a/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs
 +++ b/crates/codegen/xai-grok-shell/src/agent/mvp_agent/session_setup.rs
-@@ -391,6 +391,11 @@ impl MvpAgent {
+@@ -391,6 +391,16 @@ impl MvpAgent {
      ) -> Result<acp::NewSessionResponse, acp::Error> {
          let session_started_at = std::time::Instant::now();
          reject_chat_kind_without_feature(arguments.meta.as_ref())?;
-+        if !arguments.additional_directories.is_empty() {
-+            xai_grok_sandbox::add_additional_workspace_roots(
-+                arguments.additional_directories.clone(),
-+            );
++        let granted_add_dirs = xai_grok_sandbox::additional_workspace_roots();
++        if arguments
++            .additional_directories
++            .iter()
++            .any(|dir| !granted_add_dirs.contains(dir))
++        {
++            return Err(acp::Error::invalid_params().data(
++                "additional_directories must be granted at process startup with --add-dir",
++            ));
 +        }
          tracing::debug!(config = ?self.sampling_config, "Received new session request {arguments:?}");
          let init = self.initialize_request.get().ok_or_else(|| {
@@ -685,7 +690,7 @@ diff --git a/crates/codegen/xai-grok-shell/src/mcp_doctor.rs b/crates/codegen/xa
 index 6d1e72db59902f1a1ed75711c408a088bbf7464d..9f3dede3bf8f9805c3d0b0f777485fbd1d356784 100644
 --- a/crates/codegen/xai-grok-shell/src/mcp_doctor.rs
 +++ b/crates/codegen/xai-grok-shell/src/mcp_doctor.rs
-@@ -850,6 +850,125 @@ pub fn print_report(report: &DoctorReport) {
+@@ -850,6 +850,141 @@ pub fn print_report(report: &DoctorReport) {
      println!();
  }
  
@@ -744,12 +749,28 @@ index 6d1e72db59902f1a1ed75711c408a088bbf7464d..9f3dede3bf8f9805c3d0b0f777485fbd
 +    cwd: &Path,
 +    name: &str,
 +) -> Result<agent_client_protocol::McpServer, String> {
-+    let (_sources, discovered) = discover_servers(cwd);
-+    discovered
++    let compat = xai_grok_tools::types::compat::CompatConfig::default();
++    let plugin_registry = crate::util::config::load_cli_plugin_registry(cwd);
++    let servers = crate::session::managed_mcp::merge_managed_mcp_servers_with_policy(
++        Vec::new(),
++        cwd,
++        Some(&plugin_registry),
++        &compat,
++    );
++    let Some(entry) = servers
 +        .into_iter()
-+        .find(|d| mcp_servers::mcp_server_name(&d.server) == name)
-+        .map(|d| d.server)
-+        .ok_or_else(|| format!("MCP server '{name}' not found."))
++        .find(|entry| mcp_servers::mcp_server_name(&entry.server) == name)
++    else {
++        return Err(format!(
++            "MCP server '{name}' not found, disabled, or unavailable for this folder."
++        ));
++    };
++    if let Some(reason) = entry.disabled_reason {
++        return Err(format!(
++            "MCP server '{name}' is blocked by organization policy: {reason}"
++        ));
++    }
++    Ok(entry.server)
 +}
 +
 +async fn start_and_handshake(
