@@ -58,5 +58,8 @@ jobs:
                   )
           PY
 
+      - name: Check replay report JSON on fresh and cached clones
+        run: python3 maint/scripts/test_patchctl_report.py
+
       - name: patchctl lint (roundtrip vs HEAD + product_tip when available)
         run: python3 maint/scripts/patchctl.py lint

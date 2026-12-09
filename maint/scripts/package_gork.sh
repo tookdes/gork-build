@@ -49,13 +49,14 @@ if [[ "$PLATFORM" == win32-* ]]; then
   cp "$BIN" "${STAGE}/gork.exe"
   ASSET="gork-${TAG}-${PLATFORM}.zip"
   if command -v 7z >/dev/null 2>&1; then
-    (cd "$STAGE" && 7z a -tzip "${OUTDIR}/${ASSET}" gork.exe >/dev/null)
+    (cd "$STAGE" && 7z a -tzip "$ASSET" gork.exe >/dev/null)
   elif command -v zip >/dev/null 2>&1; then
-    (cd "$STAGE" && zip -q "${OUTDIR}/${ASSET}" gork.exe)
+    (cd "$STAGE" && zip -q "$ASSET" gork.exe)
   else
     echo "need 7z or zip to package win32" >&2
     exit 1
   fi
+  mv -f "$STAGE/$ASSET" "$OUTDIR/$ASSET"
 else
   cp "$BIN" "${STAGE}/gork"
   chmod +x "${STAGE}/gork"
